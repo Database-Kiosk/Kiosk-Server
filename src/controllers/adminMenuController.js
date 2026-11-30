@@ -1,4 +1,5 @@
 import {
+  countMenusUsingImage,
   createMenu,
   findAdminMenuData,
   updateMenu,
@@ -7,6 +8,7 @@ import {
 import {
   saveMenuImage,
   removeMenuImage,
+  savedImagePath,
 } from '../services/menuImageService.js';
 
 import { httpError } from '../utils/httpError.js';
@@ -318,11 +320,12 @@ export async function patchAdminMenu(req, res) {
     changes.image_url = savedImage.imageUrl;
   }
 
-  let savedMenu;
+  let result;
 
   try {
-    savedMenu = await updateMenu(menuId, changes, options, { expectedVersion });
+    result = await updateMenu(menuId, changes, options, { expectedVersion });
   } catch (error) {
+    // The DB was not changed: keep the current image, delete only the file uploaded for this request.
     if (savedImage) {
       try {
         await removeMenuImage(savedImage.filePath);
@@ -334,7 +337,20 @@ export async function patchAdminMenu(req, res) {
     throw error;
   }
 
-  res.json(savedMenu);
+  // Image replaced and committed: delete the previous file, but only a file this server saved
+  // (savedImagePath) that no menu uses any more. A failure here does not undo the saved menu.
+  if (savedImage && result.previousImageUrl && result.previousImageUrl !== savedImage.imageUrl) {
+    const previousPath = savedImagePath(result.previousImageUrl);
+    try {
+      if (previousPath && (await countMenusUsingImage(result.previousImageUrl)) === 0) {
+        await removeMenuImage(previousPath);
+      }
+    } catch (cleanupError) {
+      console.error('이전 메뉴 이미지 삭제 실패:', cleanupError);
+    }
+  }
+
+  res.json(result.menu);
 }
 
 export async function patchAdminMenuStatus(req, res) {
@@ -350,5 +366,5 @@ export async function patchAdminMenuStatus(req, res) {
     invalid('판매 상태는 is_active 필드에 숫자 0 또는 1로 입력하세요.');
   }
 
-  res.json(await updateMenu(menuId, { is_active: body.is_active }));
+  res.json((await updateMenu(menuId, { is_active: body.is_active })).menu);
 }

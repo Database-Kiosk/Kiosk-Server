@@ -144,6 +144,12 @@ export async function createMenu(menu) {
     connection.release();
   }
 }
+// Number of menus whose image_url is this value (a replaced image is deleted only when it is 0).
+export async function countMenusUsingImage(imageUrl) {
+  const [[{ count }]] = await pool.execute('SELECT COUNT(*) AS count FROM menu WHERE image_url = ?', [imageUrl]);
+  return Number(count);
+}
+
 export async function findAdminMenuData() {
   const [categories] = await pool.execute(
     `SELECT category_id, category_name
@@ -198,6 +204,8 @@ const UPDATABLE_MENU_FIELDS = [
  * - options: existing options ({ option_id, option_name, additional_price, is_active }) to change, and new
  *   options ({ option_name, additional_price, is_active }) to add. Options are never deleted: an option used
  *   by past orders keeps its row; it is switched off with is_active = 0.
+ * Returns { menu, previousImageUrl } — previousImageUrl is the image before this update (to clean up a
+ * replaced image file after the commit).
  * - expectedVersion: the menu version the admin's form was based on. The menu row is locked (FOR UPDATE) and
  *   a different version means another admin saved first → 409, nothing is changed. Every edit increases the
  *   version. Omitted (sale status switch only) → no version check and no version change.
@@ -221,6 +229,7 @@ export async function updateMenu(menuId, changes, options = [], { expectedVersio
     if (!menu) {
       throw httpError(404, '존재하지 않는 메뉴입니다.');
     }
+    const previousImageUrl = menu.image_url;
 
     if (expectedVersion !== undefined && menu.version !== expectedVersion) {
       throw httpError(409, VERSION_CONFLICT_MESSAGE);
@@ -304,8 +313,8 @@ export async function updateMenu(menuId, changes, options = [], { expectedVersio
 
     await connection.commit();
     return {
-      ...menu,
-      options: [...optionsById.values()].sort((a, b) => a.option_id - b.option_id),
+      menu: { ...menu, options: [...optionsById.values()].sort((a, b) => a.option_id - b.option_id) },
+      previousImageUrl,
     };
   } catch (error) {
     try {

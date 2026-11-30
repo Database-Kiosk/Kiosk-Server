@@ -66,6 +66,15 @@ export async function saveMenuImage(file) {
   };
 }
 
+// Only files this server saved are ever deleted: "/images/menus/{UUID}.webp" (saveMenuImage).
+// Any other value (external URL, other folder, sample data path) → null, so it is left alone.
+const SAVED_IMAGE_URL = /^\/images\/menus\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.webp)$/i;
+
+export function savedImagePath(imageUrl) {
+  const match = typeof imageUrl === 'string' ? SAVED_IMAGE_URL.exec(imageUrl) : null;
+  return match ? path.join(MENU_IMAGE_DIRECTORY, match[1]) : null;
+}
+
 export async function removeMenuImage(filePath) {
   try {
     await unlink(filePath);

@@ -18,10 +18,10 @@ function isValidDate(value) {
   return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
 }
 
-// Returns { filters } or { error } for the optional query parameters date, status, table_id.
-// A repeated parameter (?status=a&status=b) arrives as an array and is rejected.
+// Returns { filters } or { error } for the optional query parameters date, status, table_id,
+// include_pending. A repeated parameter (?status=a&status=b) arrives as an array and is rejected.
 function parseOrderFilters(query) {
-  const { date, status, table_id: tableIdParam } = query;
+  const { date, status, table_id: tableIdParam, include_pending: includePendingParam } = query;
   const filters = {};
 
   if (date !== undefined) {
@@ -43,12 +43,24 @@ function parseOrderFilters(query) {
     }
     filters.tableId = tableId;
   }
+  if (includePendingParam !== undefined) {
+    if (includePendingParam !== 'true' && includePendingParam !== 'false') {
+      return { error: 'include_pending은 true 또는 false로 입력하세요.' };
+    }
+    if (includePendingParam === 'true') {
+      if (filters.date === undefined) {
+        return { error: 'include_pending=true는 date와 함께 사용해야 합니다.' };
+      }
+      filters.includePending = true;
+    }
+  }
 
   return { filters };
 }
 
-// GET /api/admin/orders?date=YYYY-MM-DD&status=접수&table_id=1 — all orders (including ended sessions),
-// newest first. Bare array.
+// GET /api/admin/orders?date=YYYY-MM-DD&status=접수&table_id=1&include_pending=true — all orders
+// (including ended sessions), newest first. Bare array. include_pending=true (needs date) adds the
+// orders of earlier days that are still '접수' / '조리 중'; false is the same as leaving it out.
 export async function getAdminOrders(req, res) {
   const { filters, error } = parseOrderFilters(req.query);
   if (error) {
@@ -56,22 +68,7 @@ export async function getAdminOrders(req, res) {
     return;
   }
 
-  const includePending = req.query.include_pending;
-
-  if (
-    includePending !== undefined &&
-    (includePending !== 'true' || !filters.date)
-  ) {
-    res.status(400).json({
-      message: 'include_pending=true를 사용하려면 조회 날짜를 입력하세요.',
-    });
-    return;
-  }
-
-  res.json(await findOrders({
-    ...filters,
-    includePending: includePending === 'true',
-  }));
+  res.json(await findOrders(filters));
 }
 
 // GET /api/admin/orders/:orderId

@@ -12,18 +12,24 @@ export const ORDER_STATUS_ERROR_MESSAGE = `주문 상태는 ${ORDER_STATUSES.joi
 // Largest value an INT column (orders.total_price etc.) can hold.
 const MAX_INT_COLUMN = 2147483647;
 
+// 409 when a price changed after the customer put the item in the cart. Nothing is saved.
+const PRICE_CHANGED_MESSAGE = '메뉴 가격이 변경되었습니다. 변경된 금액을 확인한 뒤 다시 주문해 주세요.';
+
 // "?, ?, ?" for an IN (...) list, so the values stay bound parameters.
 const placeholders = (values) => values.map(() => '?').join(', ');
 
 // Loads the ordered menus and options, checks them, and computes prices from the DB only.
 // FOR SHARE: the rows cannot be changed by another transaction until this order commits,
-// so the saved prices are exactly the prices at order time.
+// so the saved prices and names are exactly the ones at order time.
+// Menu name, category name and option names are returned for the order snapshot (orderdetail /
+// orderoption), so later renames do not change past orders or sales.
 async function priceItems(connection, items) {
   const menuIds = [...new Set(items.map((item) => item.menuId))];
   const [menuRows] = await connection.execute(
-    `SELECT menu_id, menu_name, price, is_active
-     FROM menu
-     WHERE menu_id IN (${placeholders(menuIds)})
+    `SELECT m.menu_id, m.menu_name, m.price, m.is_active, c.category_name
+     FROM menu m
+     JOIN category c ON c.category_id = m.category_id
+     WHERE m.menu_id IN (${placeholders(menuIds)})
      FOR SHARE`,
     menuIds,
   );
@@ -39,7 +45,7 @@ async function priceItems(connection, items) {
   const options = new Map();
   if (optionIds.length > 0) {
     const [optionRows] = await connection.execute(
-      `SELECT option_id, menu_id, option_name, additional_price
+      `SELECT option_id, menu_id, option_name, additional_price, is_active
        FROM menu_option
        WHERE option_id IN (${placeholders(optionIds)})
        FOR SHARE`,
@@ -56,6 +62,9 @@ async function priceItems(connection, items) {
       if (!option || option.menu_id !== item.menuId) {
         throw httpError(400, '선택한 옵션이 해당 메뉴의 옵션이 아닙니다.');
       }
+      if (option.is_active !== 1) {
+        throw httpError(409, '주문할 수 없는 옵션이 포함되어 있습니다. 메뉴를 다시 확인해 주세요.');
+      }
       return {
         option_id: option.option_id,
         option_name: option.option_name,
@@ -65,6 +74,10 @@ async function priceItems(connection, items) {
 
     // 항목 금액 = (메뉴 기본 가격 + 옵션 추가금액 합계) × 수량
     const unitTotal = itemOptions.reduce((sum, option) => sum + option.extra_price, menu.price);
+    // The customer confirmed a different price (menu or option price changed after it was put in the cart).
+    if (unitTotal !== item.expectedUnitPrice) {
+      throw httpError(409, PRICE_CHANGED_MESSAGE);
+    }
     const lineTotal = unitTotal * item.quantity;
     totalPrice += lineTotal;
     if (!Number.isSafeInteger(totalPrice) || totalPrice > MAX_INT_COLUMN) {
@@ -74,6 +87,7 @@ async function priceItems(connection, items) {
     return {
       menu_id: menu.menu_id,
       menu_name: menu.menu_name,
+      category_name: menu.category_name,
       quantity: item.quantity,
       unit_price: menu.price,
       options: itemOptions,
@@ -84,10 +98,13 @@ async function priceItems(connection, items) {
 }
 
 /**
- * Creates an order in one transaction: table lock → menu/option check and prices → session (open if
- * needed) → save. Any error rolls back everything, including a newly opened session and the table
- * status change.
- * @param {{ tableId: number, items: { menuId: number, optionIds: number[], quantity: number }[] }} order
+ * Creates an order in one transaction: table lock → menu/option check, prices and price comparison →
+ * session (open if needed) → save. Every 4xx (incl. the 409 for a changed price) is thrown before the
+ * session or any order row is written; any error rolls back everything, including a newly opened
+ * session and the table status change.
+ * The response includes session_id so the customer screen can tie its cart to the table session.
+ * @param {{ tableId: number,
+ *   items: { menuId: number, optionIds: number[], quantity: number, expectedUnitPrice: number }[] }} order
  */
 export async function createOrder({ tableId, items }) {
   const connection = await pool.getConnection();
@@ -117,16 +134,18 @@ export async function createOrder({ tableId, items }) {
     );
     const orderId = orderResult.insertId;
 
-    // One row per item (also when the same menu/options appear twice), saving the prices at order time.
+    // One row per item (also when the same menu/options appear twice), saving the prices and the
+    // menu / category / option names at order time.
     for (const item of pricedItems) {
       const [detailResult] = await connection.execute(
-        'INSERT INTO orderdetail (order_id, menu_id, quantity, unit_price) VALUES (?, ?, ?, ?)',
-        [orderId, item.menu_id, item.quantity, item.unit_price],
+        `INSERT INTO orderdetail (order_id, menu_id, menu_name, category_name, quantity, unit_price)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [orderId, item.menu_id, item.menu_name, item.category_name, item.quantity, item.unit_price],
       );
       for (const option of item.options) {
         await connection.execute(
-          'INSERT INTO orderoption (order_detail_id, option_id, extra_price) VALUES (?, ?, ?)',
-          [detailResult.insertId, option.option_id, option.extra_price],
+          'INSERT INTO orderoption (order_detail_id, option_id, option_name, extra_price) VALUES (?, ?, ?, ?)',
+          [detailResult.insertId, option.option_id, option.option_name, option.extra_price],
         );
       }
     }
@@ -141,6 +160,7 @@ export async function createOrder({ tableId, items }) {
     return {
       order_id: savedOrder.order_id,
       table_id: tableId,
+      session_id: sessionId,
       order_status: savedOrder.order_status,
       order_time: savedOrder.order_time,
       total_price: savedOrder.total_price,
@@ -165,35 +185,29 @@ export async function createOrder({ tableId, items }) {
  *
  * Three queries in total (orders, items, options), all filtered by the same condition, so the number
  * of queries does not grow with the number of orders (no N+1) and no long IN (...) list is needed.
- * Prices are the ones saved at order time; names come from menu / menu_option (no is_active filter,
- * so menus taken off sale still show up in past orders).
+ * Prices and menu / option names are the ones saved with the order (snapshot), so renaming or taking a
+ * menu / option off sale does not change past orders.
  *
  * The three queries run in one read-only REPEATABLE READ transaction (consistent snapshot), so they
  * see the same rows even if an order is added or its order_status changes in between (a status
  * filter would otherwise drop the items of an order whose status changed after the first query).
+ *
+ * driveFromOrders: the items / options queries start from orders (JOIN_PREFIX(o) optimizer hint).
+ * Only for conditions that no index can narrow (the include_pending OR condition): there MySQL may
+ * otherwise read every orderdetail / orderoption row first.
+ * Measured with 10k / 100k orders; other conditions were as fast or slower with the hint, so they keep
+ * the plan MySQL chooses. The hint changes only the join order, never the rows or their order.
  */
-async function findOrdersWhere(where, params, { includeDailyOrderNumber = false } = {}) {
+async function findOrdersWhere(where, params, { driveFromOrders = false } = {}) {
   const whereSql = where ? `WHERE ${where}` : '';
+  const joinHint = driveFromOrders ? '/*+ JOIN_PREFIX(o) */ ' : '';
   const connection = await pool.getConnection();
   try {
     await connection.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
     await connection.query('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');
 
-    const dailyOrderNumberSql = includeDailyOrderNumber
-      ? `, (
-          SELECT COUNT(*) + 1
-          FROM orders AS earlier
-          WHERE earlier.order_time >= DATE(o.order_time)
-            AND (
-              earlier.order_time < o.order_time
-              OR (earlier.order_time = o.order_time AND earlier.order_id < o.order_id)
-            )
-        ) AS daily_order_number`
-      : '';
-
     const [orders] = await connection.execute(
-      `SELECT o.order_id, o.session_id, s.table_id, o.order_status,
-        o.order_time, o.total_price${dailyOrderNumberSql}
+      `SELECT o.order_id, o.session_id, s.table_id, o.order_status, o.order_time, o.total_price
        FROM orders o
        JOIN table_session s ON s.session_id = o.session_id
        ${whereSql}
@@ -206,23 +220,21 @@ async function findOrdersWhere(where, params, { includeDailyOrderNumber = false 
     }
 
     const [details] = await connection.execute(
-      `SELECT d.order_detail_id, d.order_id, d.menu_id, m.menu_name, d.quantity, d.unit_price
+      `SELECT ${joinHint}d.order_detail_id, d.order_id, d.menu_id, d.menu_name, d.quantity, d.unit_price
        FROM orderdetail d
        JOIN orders o ON o.order_id = d.order_id
        JOIN table_session s ON s.session_id = o.session_id
-       JOIN menu m ON m.menu_id = d.menu_id
        ${whereSql}
        ORDER BY d.order_detail_id`,
       params,
     );
 
     const [options] = await connection.execute(
-      `SELECT oo.order_detail_id, oo.option_id, mo.option_name, oo.extra_price
+      `SELECT ${joinHint}oo.order_detail_id, oo.option_id, oo.option_name, oo.extra_price
        FROM orderoption oo
        JOIN orderdetail d ON d.order_detail_id = oo.order_detail_id
        JOIN orders o ON o.order_id = d.order_id
        JOIN table_session s ON s.session_id = o.session_id
-       JOIN menu_option mo ON mo.option_id = oo.option_id
        ${whereSql}
        ORDER BY oo.order_detail_id, oo.option_id`,
       params,
@@ -272,7 +284,9 @@ async function findOrdersBySession(sessionId) {
  * Every filter is optional and they are combined with AND.
  * date: 'YYYY-MM-DD' (already validated). order_time is a DATETIME saved in the DB time zone, so the day
  * is compared as-is on the DB side: [date 00:00:00, next day 00:00:00).
- * @param {{ date?: string, status?: string, tableId?: number }} filters
+ * includePending (only with date): also orders before that day that are still '접수' / '조리 중'.
+ * status and tableId apply to both parts.
+ * @param {{ date?: string, status?: string, tableId?: number, includePending?: boolean }} filters
  */
 export async function findOrders({ date, status, tableId, includePending = false } = {}) {
   const conditions = [];
@@ -301,8 +315,9 @@ export async function findOrders({ date, status, tableId, includePending = false
     conditions.push('s.table_id = ?');
     params.push(tableId);
   }
+  // With table_id, MySQL starts from the table_session index, which is faster than the hint.
   return findOrdersWhere(conditions.join(' AND '), params, {
-    includeDailyOrderNumber: includePending,
+    driveFromOrders: includePending && date !== undefined && tableId === undefined,
   });
 }
 
@@ -320,7 +335,6 @@ export async function findOrderById(orderId) {
     'SELECT started_at, ended_at FROM table_session WHERE session_id = ?',
     [order.session_id],
   );
-  
   const { items, ...base } = order;
   return {
     ...base,

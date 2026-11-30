@@ -75,6 +75,7 @@ CREATE TABLE `menu` (
   `description` text,
   `image_url` varchar(255) DEFAULT NULL,
   `is_active` tinyint(1) NOT NULL DEFAULT '1',
+  `version` int NOT NULL DEFAULT '0',
   PRIMARY KEY (`menu_id`),
   KEY `fk_menu_category1_idx` (`category_id`),
   CONSTRAINT `fk_menu_category1` FOREIGN KEY (`category_id`) REFERENCES `category` (`category_id`),
@@ -95,9 +96,12 @@ CREATE TABLE `menu_option` (
   `menu_id` int NOT NULL,
   `option_name` varchar(100) NOT NULL,
   `additional_price` int NOT NULL DEFAULT '0',
+  `is_active` tinyint(1) NOT NULL DEFAULT '1',
   PRIMARY KEY (`option_id`),
+  UNIQUE KEY `uq_menu_option_name` (`menu_id`,`option_name`),
   KEY `menu_id` (`menu_id`),
   CONSTRAINT `option_ibfk_1` FOREIGN KEY (`menu_id`) REFERENCES `menu` (`menu_id`),
+  CONSTRAINT `chk_menu_option_is_active` CHECK ((`is_active` in (0,1))),
   CONSTRAINT `chk_menu_option_price` CHECK ((`additional_price` >= 0))
 ) ENGINE=InnoDB AUTO_INCREMENT=11 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
@@ -113,6 +117,8 @@ CREATE TABLE `orderdetail` (
   `order_detail_id` int NOT NULL AUTO_INCREMENT,
   `order_id` int NOT NULL,
   `menu_id` int NOT NULL,
+  `menu_name` varchar(100) NOT NULL,
+  `category_name` varchar(45) NOT NULL,
   `quantity` int NOT NULL,
   `unit_price` int NOT NULL,
   PRIMARY KEY (`order_detail_id`),
@@ -135,6 +141,7 @@ DROP TABLE IF EXISTS `orderoption`;
 CREATE TABLE `orderoption` (
   `order_detail_id` int NOT NULL,
   `option_id` int NOT NULL,
+  `option_name` varchar(100) NOT NULL,
   `extra_price` int NOT NULL,
   PRIMARY KEY (`order_detail_id`,`option_id`),
   KEY `option_id` (`option_id`),

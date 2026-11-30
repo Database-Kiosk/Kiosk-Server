@@ -21,6 +21,6 @@ router.post(
 );
 
 router.patch('/:menuId/status', patchAdminMenuStatus);
-+router.patch('/:menuId', uploadMenuImage, patchAdminMenu);
+router.patch('/:menuId', uploadMenuImage, patchAdminMenu);
 
 export default router;

@@ -227,13 +227,15 @@ API별 오류 메시지는 각 API의 오류 응답 표를 참고하세요. 프�
 | `options[].option_name` | string | 옵션 이름 |
 | `options[].additional_price` | number | 옵션 추가 금액 |
 
+`options`에는 판매 중인 옵션(`menu_option.is_active = 1`)만 포함됩니다.
+
 오류 응답은 공통 `500`만 있습니다.
 
 ### 3.4 메뉴 옵션 조회
 
 `GET /api/menus/:menuId/options`
 
-판매 중인 메뉴 하나의 옵션을 `option_id` 오름차순으로 조회합니다.
+판매 중인 메뉴 하나의 판매 중인 옵션을 `option_id` 오름차순으로 조회합니다.
 
 > 현재 프론트엔드는 이 API를 호출하지 않고, [3.3 메뉴 목록 조회](#33-메뉴-목록-조회) 응답에 포함된 `options`를 사용합니다.
 
@@ -302,6 +304,7 @@ API별 오류 메시지는 각 API의 오류 응답 표를 참고하세요. 프�
     {
       "menu_id": 1,
       "menu_name": "아메리카노",
+      "category_name": "커피",
       "quantity": 2,
       "unit_price": 4500,
       "options": [
@@ -312,6 +315,7 @@ API별 오류 메시지는 각 API의 오류 응답 표를 참고하세요. 프�
     {
       "menu_id": 3,
       "menu_name": "치즈케이크",
+      "category_name": "디저트",
       "quantity": 1,
       "unit_price": 3000,
       "options": []
@@ -329,7 +333,7 @@ API별 오류 메시지는 각 API의 오류 응답 표를 참고하세요. 프�
 | `order_time` | string | 주문 시각 |
 | `total_price` | number | 주문 총액 = Σ (`unit_price` + Σ `extra_price`) × `quantity` |
 | `items[]` | array | 요청한 순서대로 저장된 항목 |
-| `items[].menu_id`, `menu_name` | number, string | 메뉴 번호와 이름 |
+| `items[].menu_id`, `menu_name`, `category_name` | number, string, string | 메뉴 번호, 주문 시점의 메뉴 이름과 카테고리 이름 (주문에 저장됨) |
 | `items[].quantity` | number | 수량 |
 | `items[].unit_price` | number | 주문 시점의 메뉴 기본 가격 |
 | `items[].options[]` | array | 선택한 옵션 (`option_id` 오름차순) |
@@ -357,6 +361,7 @@ API별 오류 메시지는 각 API의 오류 응답 표를 참고하세요. 프�
 | `403` | 허용되지 않은 출처 ([2.8](#28-cors-및-요청-출처-검사)) | `허용되지 않은 요청 출처입니다.` |
 | `404` | 테이블이 없음 | `존재하지 않는 테이블입니다.` |
 | `409` | 메뉴가 없거나 판매 중지 상태 | `주문할 수 없는 메뉴가 포함되어 있습니다. 메뉴를 다시 확인해 주세요.` |
+| `409` | 선택한 옵션이 판매 중지 상태 | `주문할 수 없는 옵션이 포함되어 있습니다. 메뉴를 다시 확인해 주세요.` |
 | `409` | `expected_unit_price`가 DB 기준 1개 가격과 다름 (가격 변경) | `메뉴 가격이 변경되었습니다. 변경된 금액을 확인한 뒤 다시 주문해 주세요.` |
 
 - 4xx 오류는 모두 저장 전에 발생하며, 이때 주문과 테이블 세션은 저장되지 않습니다. 판매 중지 메뉴 검사가 가격 비교보다 먼저입니다.
@@ -769,8 +774,9 @@ API별 오류 메시지는 각 API의 오류 응답 표를 참고하세요. 프�
       "description": "고소한 원두로 내린 커피",
       "image_url": "/images/menus/3f2b8c1e-7a4d-4e8b-9f0a-1c2d3e4f5a6b.webp",
       "is_active": 1,
+      "version": 3,
       "options": [
-        { "option_id": 1, "option_name": "샷 추가", "additional_price": 500 }
+        { "option_id": 1, "option_name": "샷 추가", "additional_price": 500, "is_active": 1 }
       ]
     },
     {
@@ -787,7 +793,7 @@ API별 오류 메시지는 각 API의 오류 응답 표를 참고하세요. 프�
 }
 ```
 
-메뉴 필드는 [3.3 메뉴 목록 조회](#33-메뉴-목록-조회)와 같고, `is_active`는 `0` 또는 `1`입니다.
+메뉴 필드는 [3.3 메뉴 목록 조회](#33-메뉴-목록-조회)와 같고, `is_active`는 `0` 또는 `1`입니다. 판매 중지 옵션도 포함되며 옵션마다 `is_active`가 있습니다. `version`은 메뉴 수정([4.4.3](#443-메뉴-수정))에 그대로 보내는 값입니다.
 
 오류 응답은 공통 `401`, `500`만 있습니다.
 
@@ -871,6 +877,7 @@ API별 오류 메시지는 각 API의 오류 응답 표를 참고하세요. 프�
 | `400` | 옵션 항목이 객체가 아님 | `각 옵션은 객체여야 합니다.` |
 | `400` | `option_name`이 1~100자 문자열이 아님 | `옵션명은(는) 1~100자의 문자열이어야 합니다.` |
 | `400` | `additional_price`가 범위를 벗어남 | `옵션 추가금액은(는) 0~2147483647 범위의 정수여야 합니다.` |
+| `400` | 같은 이름의 옵션이 2개 이상 | `같은 메뉴에 같은 이름의 옵션이 있습니다. 옵션 이름을 다르게 입력하세요.` |
 | `400` | 사진이 5MB 초과 | `사진은 최대 5MB까지 업로드할 수 있습니다.` |
 | `400` | 사진 2장 이상, 파일 필드 이름이 `image`가 아님, 텍스트 파트 2개 이상 또는 전체 파트 3개 이상, `data` 100KB 초과 | `업로드 형식이 올바르지 않습니다. 사진은 한 장만 선택해 주세요.` |
 | `400` | 사진이 JPG, PNG, WebP가 아니거나 손상됨 | `정상적인 JPG, PNG, WebP 사진을 선택해 주세요.` |
@@ -880,7 +887,7 @@ API별 오류 메시지는 각 API의 오류 응답 표를 참고하세요. 프�
 
 `PATCH /api/admin/menus/:menuId` · 인증 필요
 
-메뉴 기본 정보와 **기존 옵션**을 수정합니다. 보낸 필드만 수정합니다.
+메뉴 기본 정보와 옵션을 하나의 트랜잭션으로 수정합니다. 보낸 필드만 수정하며, 새 옵션 추가와 옵션 판매 상태 변경도 할 수 있습니다.
 
 **요청 본문** (JSON)
 
@@ -889,8 +896,10 @@ API별 오류 메시지는 각 API의 오류 응답 표를 참고하세요. 프�
   "menu_name": "아이스 아메리카노",
   "price": 4800,
   "description": null,
+  "version": 3,
   "options": [
-    { "option_id": 1, "option_name": "샷 추가", "additional_price": 600 }
+    { "option_id": 1, "option_name": "샷 추가", "additional_price": 600, "is_active": 0 },
+    { "option_name": "휘핑 추가", "additional_price": 500 }
   ]
 }
 ```
@@ -901,14 +910,18 @@ API별 오류 메시지는 각 API의 오류 응답 표를 참고하세요. 프�
 | `price` | number | 0 이상 `2147483647` 이하의 정수 |
 | `category_id` | number | 1 이상의 정수, 존재하는 카테고리 |
 | `description` | string \| null | `null` 또는 UTF-8 기준 65535바이트 이하 |
-| `options` | array | 수정할 기존 옵션 목록 |
-| `options[].option_id` | number | 필수. 이 메뉴의 옵션 번호, 중복 불가 |
+| `version` | number | **필수.** 수정 화면을 열 때 받은 메뉴의 `version` |
+| `options` | array | 수정할 기존 옵션과 추가할 새 옵션 |
+| `options[].option_id` | number | 기존 옵션: 이 메뉴의 옵션 번호, 중복 불가. 생략하면 새 옵션으로 추가 |
 | `options[].option_name` | string | 필수. 앞뒤 공백 제거 후 1~100자 |
 | `options[].additional_price` | number | 필수. 0 이상 `2147483647` 이하의 정수 |
+| `options[].is_active` | number | 선택. `1`(판매) 또는 `0`(판매 중지). 생략하면 기존 옵션은 그대로, 새 옵션은 `1` |
 
-- 모든 필드는 선택이지만, 수정할 필드나 옵션이 최소 1개는 있어야 합니다.
+- `version`을 제외한 필드는 선택이지만, 수정할 필드나 옵션이 최소 1개는 있어야 합니다.
 - 위 표에 없는 필드(`is_active`, `image_url` 포함)를 보내면 `400`입니다. 판매 상태는 [4.4.4](#444-메뉴-판매-상태-변경)로 변경합니다.
-- `options`에 없는 기존 옵션은 그대로 유지됩니다. 옵션 추가·삭제는 지원하지 않습니다.
+- `options`에 없는 기존 옵션은 그대로 유지됩니다. 옵션은 삭제하지 않습니다 (과거 주문이 참조하므로 `is_active = 0`으로 판매 중지).
+- 같은 메뉴 안에서 옵션 이름은 중복될 수 없습니다 (DB `UNIQUE (menu_id, option_name)`, 대소문자 구분 없음). 메뉴 이름은 중복을 허용합니다.
+- **동시 수정 방지**: 메뉴 행을 잠근 뒤 `version`을 비교해, 다른 관리자가 먼저 저장해 값이 다르면 `409`로 거절하고 아무것도 바꾸지 않습니다. 저장에 성공하면 `version`이 1 증가합니다. 판매 상태 변경([4.4.4](#444-메뉴-판매-상태-변경))은 `version`을 바꾸지 않습니다.
 
 **성공 응답** `200` — 수정된 메뉴와 해당 메뉴의 전체 옵션 (`option_id` 오름차순)
 
@@ -921,9 +934,11 @@ API별 오류 메시지는 각 API의 오류 응답 표를 참고하세요. 프�
   "description": null,
   "image_url": "/images/menus/3f2b8c1e-7a4d-4e8b-9f0a-1c2d3e4f5a6b.webp",
   "is_active": 1,
+  "version": 4,
   "options": [
-    { "option_id": 1, "option_name": "샷 추가", "additional_price": 600 },
-    { "option_id": 2, "option_name": "사이즈 업", "additional_price": 1000 }
+    { "option_id": 1, "option_name": "샷 추가", "additional_price": 600, "is_active": 0 },
+    { "option_id": 2, "option_name": "사이즈 업", "additional_price": 1000, "is_active": 1 },
+    { "option_id": 11, "option_name": "휘핑 추가", "additional_price": 500, "is_active": 1 }
   ]
 }
 ```
@@ -940,10 +955,14 @@ API별 오류 메시지는 각 API의 오류 응답 표를 참고하세요. 프�
 | `400` | `options`가 배열이 아니거나 항목이 객체가 아님 | `옵션은 배열이어야 합니다.` / `각 옵션은 객체여야 합니다.` |
 | `400` | `option_id`가 1 이상의 정수가 아님 | `옵션 번호은(는) 1~2147483647 범위의 정수여야 합니다.` |
 | `400` | 같은 `option_id` 중복 | `같은 옵션 번호를 두 번 보낼 수 없습니다.` |
+| `400` | `version`이 없거나 0 이상의 정수가 아님 | `메뉴 버전 정보가 올바르지 않습니다. 메뉴 목록을 새로고침한 뒤 다시 수정해 주세요.` |
+| `400` | 옵션 `is_active`가 `0`, `1`이 아님 | `옵션 판매 상태는 0 또는 1이어야 합니다.` |
+| `400` | 같은 메뉴에 같은 이름의 옵션 (요청 안 또는 저장된 옵션과) | `같은 메뉴에 같은 이름의 옵션이 있습니다. 옵션 이름을 다르게 입력하세요.` |
 | `400` | 수정할 필드와 옵션이 모두 없음 (`{}` 또는 `{ "options": [] }`) | `수정할 메뉴 정보 또는 옵션을 입력하세요.` |
 | `400` | 옵션이 이 메뉴의 옵션이 아님 | `해당 메뉴에 속하지 않는 옵션입니다.` |
 | `404` | 메뉴가 없음 | `존재하지 않는 메뉴입니다.` |
 | `404` | 카테고리가 없음 | `존재하지 않는 카테고리입니다.` |
+| `409` | `version`이 현재 메뉴의 `version`과 다름 (다른 관리자가 먼저 수정) | `다른 관리자가 이 메뉴를 먼저 수정했습니다. 메뉴 목록을 새로고침한 뒤 다시 수정해 주세요.` |
 
 #### 4.4.4 메뉴 판매 상태 변경
 
@@ -1030,7 +1049,7 @@ API별 오류 메시지는 각 API의 오류 응답 표를 참고하세요. 프�
 | `daily[].order_count` | number | 해당 날짜의 주문 수 |
 | `daily[].total_sales` | number | 해당 날짜의 주문 `total_price` 합계 |
 | `menus[]` | array | 메뉴별 매출, `total_sales` 내림차순 (같으면 `menu_id` 오름차순) |
-| `menus[].menu_id`, `menu_name`, `category_name` | number, string, string | 메뉴 정보 (현재 이름) |
+| `menus[].menu_id`, `menu_name`, `category_name` | number, string, string | 주문에 저장된 메뉴·카테고리 이름 (주문 시점). 기간 안에 이름이나 카테고리가 바뀐 메뉴는 이름별로 행이 나뉩니다 |
 | `menus[].quantity` | number | 판매 수량 |
 | `menus[].total_sales` | number | Σ (`unit_price` + 옵션 `extra_price` 합계) × `quantity` (주문 시점 가격 기준) |
 
@@ -1106,7 +1125,8 @@ API별 오류 메시지는 각 API의 오류 응답 표를 참고하세요. 프�
 **주문 조회 시 표시 규칙**
 
 - 가격(`unit_price`, `extra_price`, `total_price`)은 주문 시점에 저장된 값입니다.
-- 메뉴 이름과 옵션 이름은 현재 `menu`, `menu_option`의 값입니다. 판매 중지된 메뉴도 과거 주문에 표시됩니다.
+- 메뉴 이름, 카테고리 이름, 옵션 이름도 주문 시점에 `orderdetail.menu_name`, `orderdetail.category_name`, `orderoption.option_name`에 저장한 값입니다. 이후 메뉴·옵션·카테고리 이름이 바뀌어도 과거 주문과 매출은 바뀌지 않습니다.
+- 이 컬럼이 추가되기 전의 주문은 마이그레이션(`DB/migrations/036_menu_option_and_order_snapshot.sql`) 시점의 이름으로 채워져 있습니다 (당시 이름은 복원할 수 없음).
 
 ### 5.4 주문 상태 변경 제한
 
@@ -1133,6 +1153,7 @@ API별 오류 메시지는 각 API의 오류 응답 표를 참고하세요. 프�
 
 - 메뉴는 삭제하지 않고 판매 중지(`is_active = 0`)로 처리합니다. 주문 기록(`orderdetail`)이 메뉴를 외래 키로 참조하기 때문입니다.
 - 판매 중지된 메뉴는 고객용 메뉴·옵션 조회에서 제외되고, 주문하면 `409`입니다.
+- 옵션도 삭제하지 않고 판매 중지(`menu_option.is_active = 0`)로 처리합니다. 판매 중지 옵션은 고객용 조회에서 제외되고, 그 옵션으로 주문하면 `409`입니다.
 - 판매 중인 메뉴가 하나도 없는 카테고리는 고객용 카테고리 조회에서 제외됩니다.
 - 관리자 메뉴 조회에서는 판매 중지 메뉴도 표시됩니다.
 

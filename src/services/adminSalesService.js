@@ -65,8 +65,10 @@ async function findSalesReport({ startDate, endDate, status }) {
       params,
     );
 
+    // Menu / category names saved with each order line (snapshot): renaming a menu or moving it to another
+    // category does not change past sales. A menu sold under two names in the period gives two rows.
     const [menuRows] = await connection.execute(
-      `SELECT m.menu_id, m.menu_name, c.category_name,
+      `SELECT d.menu_id, d.menu_name, d.category_name,
               SUM(d.quantity) AS quantity,
               SUM(
                 d.quantity * (
@@ -79,11 +81,9 @@ async function findSalesReport({ startDate, endDate, status }) {
               ) AS total_sales
        FROM orders o
        JOIN orderdetail d ON d.order_id = o.order_id
-       JOIN menu m ON m.menu_id = d.menu_id
-       JOIN category c ON c.category_id = m.category_id
        WHERE ${where}
-       GROUP BY m.menu_id, m.menu_name, c.category_name
-       ORDER BY total_sales DESC, m.menu_id ASC`,
+       GROUP BY d.menu_id, d.menu_name, d.category_name
+       ORDER BY total_sales DESC, d.menu_id ASC, d.menu_name ASC`,
       params,
     );
 

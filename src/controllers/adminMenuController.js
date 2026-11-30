@@ -45,6 +45,23 @@ function validateInteger(value, label, minimum = 0) {
   return value;
 }
 
+// Same option name twice in one request (trimmed, case-insensitive) → 400.
+// The DB also has UNIQUE (menu_id, option_name) for names already saved.
+function checkDuplicateOptionNames(options) {
+  const names = options.map((option) => option.option_name.toLowerCase());
+  if (new Set(names).size !== names.length) {
+    invalid('같은 메뉴에 같은 이름의 옵션이 있습니다. 옵션 이름을 다르게 입력하세요.');
+  }
+}
+
+// Option sale status: 0 or 1; undefined stays undefined (caller decides the default).
+function validateOptionActive(value) {
+  if (value !== undefined && value !== 0 && value !== 1) {
+    invalid('옵션 판매 상태는 0 또는 1이어야 합니다.');
+  }
+  return value;
+}
+
 function validateMenuInput(body) {
   if (
     !body ||
@@ -124,6 +141,8 @@ function validateMenuInput(body) {
       ),
     };
   });
+
+  checkDuplicateOptionNames(options);
 
   return {
     menu_name,
@@ -243,7 +262,14 @@ export async function patchAdminMenu(req, res) {
   const changes = {};
   let options = [];
 
+  // Version of the menu the admin's form was loaded with (optimistic locking, required).
+  if (!Number.isInteger(body.version) || body.version < 0) {
+    invalid('메뉴 버전 정보가 올바르지 않습니다. 메뉴 목록을 새로고침한 뒤 다시 수정해 주세요.');
+  }
+  const expectedVersion = body.version;
+
   for (const [key, value] of Object.entries(body)) {
+    if (key === 'version') continue;
     if (key === 'options') {
       if (!Array.isArray(value)) {
         invalid('옵션은 배열이어야 합니다.');
@@ -254,18 +280,25 @@ export async function patchAdminMenu(req, res) {
       options = value.map((option) => {
         validateObject(option, '각 옵션은 객체여야 합니다.');
 
-        const optionId = validateInteger(option.option_id, '옵션 번호', 1);
-        if (optionIds.has(optionId)) {
-          invalid('같은 옵션 번호를 두 번 보낼 수 없습니다.');
+        // No option_id → a new option for this menu.
+        const optionId = option.option_id === undefined
+          ? undefined
+          : validateInteger(option.option_id, '옵션 번호', 1);
+        if (optionId !== undefined) {
+          if (optionIds.has(optionId)) {
+            invalid('같은 옵션 번호를 두 번 보낼 수 없습니다.');
+          }
+          optionIds.add(optionId);
         }
-        optionIds.add(optionId);
 
         return {
           option_id: optionId,
           option_name: validateName(option.option_name, '옵션명'),
           additional_price: validateInteger(option.additional_price, '옵션 추가금액'),
+          is_active: validateOptionActive(option.is_active),
         };
       });
+      checkDuplicateOptionNames(options);
     } else {
       if (!Object.hasOwn(fields, key)) {
         invalid(`수정할 수 없는 필드입니다. (${key})`);
@@ -288,7 +321,7 @@ export async function patchAdminMenu(req, res) {
   let savedMenu;
 
   try {
-    savedMenu = await updateMenu(menuId, changes, options);
+    savedMenu = await updateMenu(menuId, changes, options, { expectedVersion });
   } catch (error) {
     if (savedImage) {
       try {

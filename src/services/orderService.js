@@ -20,13 +20,16 @@ const placeholders = (values) => values.map(() => '?').join(', ');
 
 // Loads the ordered menus and options, checks them, and computes prices from the DB only.
 // FOR SHARE: the rows cannot be changed by another transaction until this order commits,
-// so the saved prices are exactly the prices at order time.
+// so the saved prices and names are exactly the ones at order time.
+// Menu name, category name and option names are returned for the order snapshot (orderdetail /
+// orderoption), so later renames do not change past orders or sales.
 async function priceItems(connection, items) {
   const menuIds = [...new Set(items.map((item) => item.menuId))];
   const [menuRows] = await connection.execute(
-    `SELECT menu_id, menu_name, price, is_active
-     FROM menu
-     WHERE menu_id IN (${placeholders(menuIds)})
+    `SELECT m.menu_id, m.menu_name, m.price, m.is_active, c.category_name
+     FROM menu m
+     JOIN category c ON c.category_id = m.category_id
+     WHERE m.menu_id IN (${placeholders(menuIds)})
      FOR SHARE`,
     menuIds,
   );
@@ -42,7 +45,7 @@ async function priceItems(connection, items) {
   const options = new Map();
   if (optionIds.length > 0) {
     const [optionRows] = await connection.execute(
-      `SELECT option_id, menu_id, option_name, additional_price
+      `SELECT option_id, menu_id, option_name, additional_price, is_active
        FROM menu_option
        WHERE option_id IN (${placeholders(optionIds)})
        FOR SHARE`,
@@ -58,6 +61,9 @@ async function priceItems(connection, items) {
       const option = options.get(optionId);
       if (!option || option.menu_id !== item.menuId) {
         throw httpError(400, '선택한 옵션이 해당 메뉴의 옵션이 아닙니다.');
+      }
+      if (option.is_active !== 1) {
+        throw httpError(409, '주문할 수 없는 옵션이 포함되어 있습니다. 메뉴를 다시 확인해 주세요.');
       }
       return {
         option_id: option.option_id,
@@ -81,6 +87,7 @@ async function priceItems(connection, items) {
     return {
       menu_id: menu.menu_id,
       menu_name: menu.menu_name,
+      category_name: menu.category_name,
       quantity: item.quantity,
       unit_price: menu.price,
       options: itemOptions,
@@ -127,16 +134,18 @@ export async function createOrder({ tableId, items }) {
     );
     const orderId = orderResult.insertId;
 
-    // One row per item (also when the same menu/options appear twice), saving the prices at order time.
+    // One row per item (also when the same menu/options appear twice), saving the prices and the
+    // menu / category / option names at order time.
     for (const item of pricedItems) {
       const [detailResult] = await connection.execute(
-        'INSERT INTO orderdetail (order_id, menu_id, quantity, unit_price) VALUES (?, ?, ?, ?)',
-        [orderId, item.menu_id, item.quantity, item.unit_price],
+        `INSERT INTO orderdetail (order_id, menu_id, menu_name, category_name, quantity, unit_price)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [orderId, item.menu_id, item.menu_name, item.category_name, item.quantity, item.unit_price],
       );
       for (const option of item.options) {
         await connection.execute(
-          'INSERT INTO orderoption (order_detail_id, option_id, extra_price) VALUES (?, ?, ?)',
-          [detailResult.insertId, option.option_id, option.extra_price],
+          'INSERT INTO orderoption (order_detail_id, option_id, option_name, extra_price) VALUES (?, ?, ?, ?)',
+          [detailResult.insertId, option.option_id, option.option_name, option.extra_price],
         );
       }
     }
@@ -176,16 +185,16 @@ export async function createOrder({ tableId, items }) {
  *
  * Three queries in total (orders, items, options), all filtered by the same condition, so the number
  * of queries does not grow with the number of orders (no N+1) and no long IN (...) list is needed.
- * Prices are the ones saved at order time; names come from menu / menu_option (no is_active filter,
- * so menus taken off sale still show up in past orders).
+ * Prices and menu / option names are the ones saved with the order (snapshot), so renaming or taking a
+ * menu / option off sale does not change past orders.
  *
  * The three queries run in one read-only REPEATABLE READ transaction (consistent snapshot), so they
  * see the same rows even if an order is added or its order_status changes in between (a status
  * filter would otherwise drop the items of an order whose status changed after the first query).
  *
  * driveFromOrders: the items / options queries start from orders (JOIN_PREFIX(o) optimizer hint).
- * Only for conditions that no index can narrow (the include_pending OR condition): there MySQL
- * otherwise starts from menu / menu_option and reads every orderdetail / orderoption row.
+ * Only for conditions that no index can narrow (the include_pending OR condition): there MySQL may
+ * otherwise read every orderdetail / orderoption row first.
  * Measured with 10k / 100k orders; other conditions were as fast or slower with the hint, so they keep
  * the plan MySQL chooses. The hint changes only the join order, never the rows or their order.
  */
@@ -211,23 +220,21 @@ async function findOrdersWhere(where, params, { driveFromOrders = false } = {}) 
     }
 
     const [details] = await connection.execute(
-      `SELECT ${joinHint}d.order_detail_id, d.order_id, d.menu_id, m.menu_name, d.quantity, d.unit_price
+      `SELECT ${joinHint}d.order_detail_id, d.order_id, d.menu_id, d.menu_name, d.quantity, d.unit_price
        FROM orderdetail d
        JOIN orders o ON o.order_id = d.order_id
        JOIN table_session s ON s.session_id = o.session_id
-       JOIN menu m ON m.menu_id = d.menu_id
        ${whereSql}
        ORDER BY d.order_detail_id`,
       params,
     );
 
     const [options] = await connection.execute(
-      `SELECT ${joinHint}oo.order_detail_id, oo.option_id, mo.option_name, oo.extra_price
+      `SELECT ${joinHint}oo.order_detail_id, oo.option_id, oo.option_name, oo.extra_price
        FROM orderoption oo
        JOIN orderdetail d ON d.order_detail_id = oo.order_detail_id
        JOIN orders o ON o.order_id = d.order_id
        JOIN table_session s ON s.session_id = o.session_id
-       JOIN menu_option mo ON mo.option_id = oo.option_id
        ${whereSql}
        ORDER BY oo.order_detail_id, oo.option_id`,
       params,

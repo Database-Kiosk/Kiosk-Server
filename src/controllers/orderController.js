@@ -6,7 +6,8 @@ const MAX_QUANTITY = 99;
 const MAX_OPTIONS_PER_ITEM = 20;
 
 // Returns an error message for an invalid request body, or null if the shape is valid.
-// Prices are never read from the request; the server computes them from the DB.
+// The saved prices are always computed from the DB. expected_unit_price (menu price + option prices
+// for one unit, as the customer saw it) is only compared with that result: a difference → 409.
 function validateOrderBody(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     return '요청 본문 형식이 올바르지 않습니다.';
@@ -43,6 +44,9 @@ function validateOrderBody(body) {
     if (new Set(item.option_ids).size !== item.option_ids.length) {
       return '같은 옵션을 중복으로 선택할 수 없습니다.';
     }
+    if (!Number.isInteger(item.expected_unit_price) || item.expected_unit_price < 0) {
+      return '주문 금액 정보가 올바르지 않습니다.';
+    }
   }
 
   return null;
@@ -62,6 +66,7 @@ export async function postOrder(req, res) {
       menuId: item.menu_id,
       optionIds: item.option_ids,
       quantity: item.quantity,
+      expectedUnitPrice: item.expected_unit_price,
     })),
   });
 

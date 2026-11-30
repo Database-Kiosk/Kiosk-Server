@@ -12,6 +12,9 @@ export const ORDER_STATUS_ERROR_MESSAGE = `주문 상태는 ${ORDER_STATUSES.joi
 // Largest value an INT column (orders.total_price etc.) can hold.
 const MAX_INT_COLUMN = 2147483647;
 
+// 409 when a price changed after the customer put the item in the cart. Nothing is saved.
+const PRICE_CHANGED_MESSAGE = '메뉴 가격이 변경되었습니다. 변경된 금액을 확인한 뒤 다시 주문해 주세요.';
+
 // "?, ?, ?" for an IN (...) list, so the values stay bound parameters.
 const placeholders = (values) => values.map(() => '?').join(', ');
 
@@ -65,6 +68,10 @@ async function priceItems(connection, items) {
 
     // 항목 금액 = (메뉴 기본 가격 + 옵션 추가금액 합계) × 수량
     const unitTotal = itemOptions.reduce((sum, option) => sum + option.extra_price, menu.price);
+    // The customer confirmed a different price (menu or option price changed after it was put in the cart).
+    if (unitTotal !== item.expectedUnitPrice) {
+      throw httpError(409, PRICE_CHANGED_MESSAGE);
+    }
     const lineTotal = unitTotal * item.quantity;
     totalPrice += lineTotal;
     if (!Number.isSafeInteger(totalPrice) || totalPrice > MAX_INT_COLUMN) {
@@ -84,10 +91,13 @@ async function priceItems(connection, items) {
 }
 
 /**
- * Creates an order in one transaction: table lock → menu/option check and prices → session (open if
- * needed) → save. Any error rolls back everything, including a newly opened session and the table
- * status change.
- * @param {{ tableId: number, items: { menuId: number, optionIds: number[], quantity: number }[] }} order
+ * Creates an order in one transaction: table lock → menu/option check, prices and price comparison →
+ * session (open if needed) → save. Every 4xx (incl. the 409 for a changed price) is thrown before the
+ * session or any order row is written; any error rolls back everything, including a newly opened
+ * session and the table status change.
+ * The response includes session_id so the customer screen can tie its cart to the table session.
+ * @param {{ tableId: number,
+ *   items: { menuId: number, optionIds: number[], quantity: number, expectedUnitPrice: number }[] }} order
  */
 export async function createOrder({ tableId, items }) {
   const connection = await pool.getConnection();
@@ -141,6 +151,7 @@ export async function createOrder({ tableId, items }) {
     return {
       order_id: savedOrder.order_id,
       table_id: tableId,
+      session_id: sessionId,
       order_status: savedOrder.order_status,
       order_time: savedOrder.order_time,
       total_price: savedOrder.total_price,

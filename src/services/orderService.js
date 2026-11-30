@@ -171,29 +171,23 @@ export async function createOrder({ tableId, items }) {
  * The three queries run in one read-only REPEATABLE READ transaction (consistent snapshot), so they
  * see the same rows even if an order is added or its order_status changes in between (a status
  * filter would otherwise drop the items of an order whose status changed after the first query).
+ *
+ * driveFromOrders: the items / options queries start from orders (JOIN_PREFIX(o) optimizer hint).
+ * Only for conditions that no index can narrow (the include_pending OR condition): there MySQL
+ * otherwise starts from menu / menu_option and reads every orderdetail / orderoption row.
+ * Measured with 10k / 100k orders; other conditions were as fast or slower with the hint, so they keep
+ * the plan MySQL chooses. The hint changes only the join order, never the rows or their order.
  */
-async function findOrdersWhere(where, params, { includeDailyOrderNumber = false } = {}) {
+async function findOrdersWhere(where, params, { driveFromOrders = false } = {}) {
   const whereSql = where ? `WHERE ${where}` : '';
+  const joinHint = driveFromOrders ? '/*+ JOIN_PREFIX(o) */ ' : '';
   const connection = await pool.getConnection();
   try {
     await connection.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
     await connection.query('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');
 
-    const dailyOrderNumberSql = includeDailyOrderNumber
-      ? `, (
-          SELECT COUNT(*) + 1
-          FROM orders AS earlier
-          WHERE earlier.order_time >= DATE(o.order_time)
-            AND (
-              earlier.order_time < o.order_time
-              OR (earlier.order_time = o.order_time AND earlier.order_id < o.order_id)
-            )
-        ) AS daily_order_number`
-      : '';
-
     const [orders] = await connection.execute(
-      `SELECT o.order_id, o.session_id, s.table_id, o.order_status,
-        o.order_time, o.total_price${dailyOrderNumberSql}
+      `SELECT o.order_id, o.session_id, s.table_id, o.order_status, o.order_time, o.total_price
        FROM orders o
        JOIN table_session s ON s.session_id = o.session_id
        ${whereSql}
@@ -206,7 +200,7 @@ async function findOrdersWhere(where, params, { includeDailyOrderNumber = false 
     }
 
     const [details] = await connection.execute(
-      `SELECT d.order_detail_id, d.order_id, d.menu_id, m.menu_name, d.quantity, d.unit_price
+      `SELECT ${joinHint}d.order_detail_id, d.order_id, d.menu_id, m.menu_name, d.quantity, d.unit_price
        FROM orderdetail d
        JOIN orders o ON o.order_id = d.order_id
        JOIN table_session s ON s.session_id = o.session_id
@@ -217,7 +211,7 @@ async function findOrdersWhere(where, params, { includeDailyOrderNumber = false 
     );
 
     const [options] = await connection.execute(
-      `SELECT oo.order_detail_id, oo.option_id, mo.option_name, oo.extra_price
+      `SELECT ${joinHint}oo.order_detail_id, oo.option_id, mo.option_name, oo.extra_price
        FROM orderoption oo
        JOIN orderdetail d ON d.order_detail_id = oo.order_detail_id
        JOIN orders o ON o.order_id = d.order_id
@@ -272,7 +266,9 @@ async function findOrdersBySession(sessionId) {
  * Every filter is optional and they are combined with AND.
  * date: 'YYYY-MM-DD' (already validated). order_time is a DATETIME saved in the DB time zone, so the day
  * is compared as-is on the DB side: [date 00:00:00, next day 00:00:00).
- * @param {{ date?: string, status?: string, tableId?: number }} filters
+ * includePending (only with date): also orders before that day that are still '접수' / '조리 중'.
+ * status and tableId apply to both parts.
+ * @param {{ date?: string, status?: string, tableId?: number, includePending?: boolean }} filters
  */
 export async function findOrders({ date, status, tableId, includePending = false } = {}) {
   const conditions = [];
@@ -301,8 +297,9 @@ export async function findOrders({ date, status, tableId, includePending = false
     conditions.push('s.table_id = ?');
     params.push(tableId);
   }
+  // With table_id, MySQL starts from the table_session index, which is faster than the hint.
   return findOrdersWhere(conditions.join(' AND '), params, {
-    includeDailyOrderNumber: includePending,
+    driveFromOrders: includePending && date !== undefined && tableId === undefined,
   });
 }
 
@@ -320,7 +317,6 @@ export async function findOrderById(orderId) {
     'SELECT started_at, ended_at FROM table_session WHERE session_id = ?',
     [order.session_id],
   );
-  
   const { items, ...base } = order;
   return {
     ...base,

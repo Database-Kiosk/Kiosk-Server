@@ -520,10 +520,11 @@ API별 오류 메시지는 각 API의 오류 응답 표를 참고하세요. 프�
 | `date` | `YYYY-MM-DD` | 해당 날짜(00:00:00 이상 ~ 다음 날 00:00:00 미만)의 주문. 실제 존재하는 날짜만 허용 (`2026-02-30` 불가) |
 | `status` | `접수` \| `조리 중` \| `전달 완료` | 주문 상태 |
 | `table_id` | 1 이상의 정수 | 테이블 번호 |
+| `include_pending` | `true` \| `false` | `true`이면 `date` 당일의 모든 주문에 더해, `date` 이전 날짜의 주문 중 아직 `접수`·`조리 중`인 주문도 함께 조회합니다. `date`와 함께 보내야 합니다. `false`는 보내지 않은 것과 같습니다. `status`·`table_id`는 두 범위 모두에 적용됩니다 |
 
 같은 파라미터를 두 번 이상 보내면(`?status=접수&status=조리 중`) `400`입니다.
 
-요청 예: `GET /api/admin/orders?date=2026-11-19&status=접수`
+요청 예: `GET /api/admin/orders?date=2026-11-19&status=접수`, `GET /api/admin/orders?date=2026-11-19&include_pending=true` (관리자 주문 현황 화면)
 
 **성공 응답** `200` — 배열 (주문이 없으면 `[]`)
 
@@ -561,6 +562,8 @@ API별 오류 메시지는 각 API의 오류 응답 표를 참고하세요. 프�
 | `400` | `date` 형식이 틀리거나 존재하지 않는 날짜 | `날짜는 YYYY-MM-DD 형식으로 입력하세요.` |
 | `400` | `status`가 허용 값이 아님 | `주문 상태는 접수, 조리 중, 전달 완료 중 하나로 입력하세요.` |
 | `400` | `table_id`가 1 이상의 정수가 아님 | `올바른 테이블 번호를 입력하세요.` |
+| `400` | `include_pending`이 `true`·`false`가 아님 | `include_pending은 true 또는 false로 입력하세요.` |
+| `400` | `include_pending=true`인데 `date`가 없음 | `include_pending=true는 date와 함께 사용해야 합니다.` |
 
 #### 4.2.2 주문 상세 조회
 
